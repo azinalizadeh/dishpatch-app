@@ -13,11 +13,12 @@ function coverageMeter(rows) {
 
 const coverageRules=`<section class="card panel coverage-rules"><h2>How we decide</h2><ul class="small muted"><li><b>Covered</b>: at least one compatible main, plus one more compatible dish.</li><li><b>Thin</b>: compatible dishes exist, but there is no compatible main or only one compatible dish.</li><li><b>Gap</b>: guests need it and nothing on the board fits.</li><li>Vegan dishes count as vegetarian and dairy-free too.</li></ul></section>`;
 
-export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path=>location.assign(path)) {
+export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path=>location.assign(path),hostSettings=false,toast=()=>{}) {
   let stopped=false, data, source, offline=false, ready=false, count=0, loadVersion=0;
   let lossTimer,retryTimer,announcementTimer,lastMessage=Date.now(),pendingAnnouncement='';
   let dialog, selectedSlot, releasing=false, busy=false, conflict=false, optimistic;
   const slotVersions=new Map();
+  let saving=false, deleting=false, deleteDialog, slotError='', newInvite;
   function closeDialog() {
     if (busy) return;
     const slotId=selectedSlot;
@@ -37,7 +38,7 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     const submit=dialog.querySelector('[type="submit"]');
     submit.disabled=busy || (!conflict && !ready);
     submit.setAttribute('aria-busy',String(busy));
-    submit.innerHTML=busy?`<span class="spin" aria-hidden="true"></span>${releasing?'Releasing…':'Claiming…'}`:conflict?'Back to board':releasing?'Release dish':'Claim slot';
+    submit.innerHTML=busy?`<span class="spin" aria-hidden="true"></span>${releasing?'Releasing…':'Claiming…'}`:conflict?'Back to board':releasing?dialog.dataset.removing==='true'?'Remove claim':'Release dish':'Claim slot';
     dialog.querySelector('[data-cancel]').disabled=busy;
     dialog.querySelector('.connection-help').hidden=ready || conflict;
     updatePreview();
@@ -57,16 +58,18 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     }
   }
   function openDialog(slotId, release=false) {
-    if (dialog || !ready) return;
+    if (dialog || !ready || data.event.locked) return;
     const slot=data.slots.find(s=>s.id===slotId);
-    if (!slot || (release ? slot.claim?.participantId!==data.participant.id : slot.claim)) return;
+    if (!slot || (release ? !slot.claim || (slot.claim.participantId!==data.participant.id && data.participant.role!=='host') : slot.claim)) return;
     selectedSlot=slotId; releasing=release; conflict=false;
     const group=data.slots.filter(s=>s.category===slot.category);
     dialog=document.createElement('dialog'); dialog.className='claim-dialog';
     dialog.setAttribute('aria-labelledby','claim-title');
     dialog.setAttribute('aria-modal','true');
     if (release) dialog.setAttribute('role','alertdialog');
-    dialog.innerHTML=`<form novalidate><div><p class="xs muted eyebrow"><span class="cat-dot" style="--c:var(--cat-${slot.category})">${labels[categories.indexOf(slot.category)]}</span> · slot ${group.indexOf(slot)+1} of ${group.length}</p><h2 id="claim-title">${release?`Release ‘${escape(slot.claim.dish)}’?`:'What are you bringing?'}</h2></div>
+    const removing=release && slot.claim.participantId!==data.participant.id;
+    const owner=data.participants.find(p=>p.id===slot.claim?.participantId);
+    dialog.innerHTML=`<form novalidate><div><p class="xs muted eyebrow"><span class="cat-dot" style="--c:var(--cat-${slot.category})">${labels[categories.indexOf(slot.category)]}</span> · slot ${group.indexOf(slot)+1} of ${group.length}</p><h2 id="claim-title">${release?removing?`Remove ${escape(owner?.name || 'Guest')}'s claim?`:`Release ‘${escape(slot.claim.dish)}’?`:'What are you bringing?'}</h2></div>
       <div class="banner banner-err" role="alert" hidden></div>
       ${release?'<p class="muted">This opens the slot for someone else to bring a dish.</p>':`<div class="field"><label for="dish-name">Dish</label><input class="input" id="dish-name" maxlength="60" autocomplete="off" aria-describedby="dish-error"><span class="err" id="dish-error" hidden></span></div><fieldset class="slot-field"><legend>It's suitable for…</legend><div class="chips">${dietaryNeeds.map(tag=>`<button type="button" class="chip" aria-pressed="false">${tag}</button>`).join('')}</div></fieldset>`}
       ${release?'':'<div class="banner banner-ok coverage-preview" role="status" hidden></div>'}
@@ -90,6 +93,8 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     const field=dialog.querySelector('input');
     if (field) field.oninput=()=>{field.removeAttribute('aria-invalid');dialog.querySelector('#dish-error').hidden=true;};
     dialog.querySelector('form').onsubmit=submitClaim;
+    dialog.dataset.removing=String(removing);
+    updateDialog();
   }
   function acceptResult(result) {
     // Never overwrite a later SSE event with a delayed HTTP response. Do not
@@ -125,6 +130,7 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
       if (stopped) return;
       optimistic=null; busy=false;
       if ([401,404].includes(err.status)) return missing();
+      if (err.code==='BOARD_LOCKED') {data.event.locked=true;closeDialog();draw();return;}
       acceptResult(err); draw();
       dialogError(err.code==='SLOT_TAKEN'?err.message:err.errors?.dish || (err.status?err.message:"Couldn't reach Dishpatch — try again"),err.code==='SLOT_TAKEN');
       // A lost response may still have committed; refresh authoritative state.
@@ -145,15 +151,18 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     window.removeEventListener('offline',disconnected); window.removeEventListener('online',online);
     connection.remove(); announcements.remove();
     dialog?.remove(); dialog=null;
+    deleteDialog?.remove(); deleteDialog=null;
   }
   function missing() { dispose(); notFound(); }
   function status() {
     connection.classList.toggle('off',!ready);
     connection.querySelector('span').textContent=ready?`Live · ${count} here`:offline?'Reconnecting…':'Connecting…';
     const banner=main.querySelector('#board-offline'); if (banner) banner.hidden=!offline;
-    main.querySelectorAll('.slot.open .availability').forEach(el=>el.textContent=offline?'Paused':'Open');
-    main.querySelectorAll('[data-slot]').forEach(el=>el.disabled=!ready || busy);
+    main.querySelectorAll('.slot.open .availability').forEach(el=>el.textContent=data?.event.locked?'Closed':offline?'Paused':'Open');
+    main.querySelectorAll('[data-slot]').forEach(el=>el.disabled=!ready || busy || data?.event.locked);
+    main.querySelectorAll('[data-host-action]').forEach(el=>el.disabled=saving || !ready || el.dataset.unavailable==='true');
     updateDialog();
+    updateDelete();
   }
   function disconnected() {
     if (stopped) return;
@@ -169,6 +178,7 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     const coverage=computeCoverage(participants,slots);
     const issues=coverage.filter(row=>row.status!=='ok');
     const coveragePath=`/events/${id}/coverage`;
+    if (hostSettings) {drawHost();return;}
     if (fullCoverage) {
       document.title=`Dishpatch — Dietary coverage`;
       main.innerHTML=`<div class="wrap coverage-page"><a class="btn btn-ghost coverage-back" data-board-nav href="/events/${id}">← Back to board</a><h1 tabindex="-1">Dietary coverage</h1><p class="muted">What guests need vs. what's on the board. Updates live as dishes are claimed.</p><div id="board-offline" class="banner banner-err" role="status" ${offline?'':'hidden'}>Connection lost. Reconnecting…</div><section class="card panel coverage-full" aria-label="Dietary needs">${coverageMeter(coverage)}</section>${coverageRules}</div>`;
@@ -177,7 +187,8 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     document.title=`Dishpatch — ${event.title}`;
     main.innerHTML=`<a class="skip-board" href="#board-groups">Skip to board</a><div class="wrap">
       <div id="board-offline" class="banner banner-err" role="status" ${offline?'':'hidden'}>Connection lost. Reconnecting…</div>
-      <div class="board-head"><div><h1 tabindex="-1">${escape(event.title)}</h1><div class="meta"><span>📅 ${escape(new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(event.date)))}</span>${event.location?`<span>📍 ${escape(event.location)}</span>`:''}<span>${claimed} of ${slots.length} claimed</span></div></div></div>
+      <div class="board-head"><div><h1 tabindex="-1">${escape(event.title)}</h1><div class="meta"><span>📅 ${escape(new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(event.date)))}</span>${event.location?`<span>📍 ${escape(event.location)}</span>`:''}<span>${claimed} of ${slots.length} claimed</span></div></div>${participant.role==='host'?`<a class="btn btn-secondary" data-board-nav href="/events/${id}/host">Host settings</a>`:''}</div>
+      ${event.locked?`<div class="banner banner-warn locked-banner" role="status">${escape(event.hostName)} locked the board. The menu is set — no new claims or releases.</div>`:''}
       <a class="banner ${issues.length?'banner-warn':'banner-ok'} mobile-cov" data-board-nav href="${coveragePath}"><span>${issues.length?issues.map(row=>`${row.need}: ${row.message}`).join(' · '):coverage.length?'All listed dietary needs are covered.':'No one has listed dietary needs yet.'} <u>See coverage</u></span></a>
       <div class="board-grid"><div class="groups" id="board-groups" tabindex="-1">
       ${claimed===0?'<div class="banner banner-ok">Nothing claimed yet. Be the first — pick any open slot.</div>':''}
@@ -189,7 +200,7 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
           if (!slot.claim) return `<button class="slot open ${optimistic?.id===slot.id?'optimistic':''}" data-slot="${slot.id}" aria-label="Claim open ${label}"><strong class="availability">${offline?'Paused':'Open'}</strong>${coverageHint(coverage,category)?`<span class="hint">${coverageHint(coverage,category)}</span>`:''}<span class="small">${label}</span></button>`;
           const owner=participants.find(p=>p.id===slot.claim.participantId) || {name:'Guest',role:'guest'};
           const mine=owner.id===participant.id;
-          return `<article class="slot claimed ${mine?'mine':''} ${optimistic?.id===slot.id?'optimistic':''} ${changedSlot===slot.id?'just':''}" style="--c:var(--cat-${category})" aria-label="${label}: ${escape(slot.claim.dish)}, brought by ${escape(owner.name)}"><span class="dish">${escape(slot.claim.dish)}</span>${mine?`<button class="release" data-slot="${slot.id}" aria-label="Release ${escape(slot.claim.dish)}">×</button>`:''}<span class="by">${avatar(owner)}${escape(owner.name)}${mine?' · you':''}</span><span class="chips">${tags(slot.claim.tags)}</span></article>`;
+          return `<article class="slot claimed ${mine?'mine':''} ${optimistic?.id===slot.id?'optimistic':''} ${changedSlot===slot.id?'just':''}" style="--c:var(--cat-${category})" aria-label="${label}: ${escape(slot.claim.dish)}, brought by ${escape(owner.name)}"><span class="dish">${escape(slot.claim.dish)}</span>${!event.locked && (mine || participant.role==='host')?`<button class="release" data-slot="${slot.id}" aria-label="${mine?'Release '+escape(slot.claim.dish):'Remove '+escape(owner.name)+"'s claim"}">×</button>`:''}<span class="by">${avatar(owner)}${escape(owner.name)}${mine?' · you':''}</span><span class="chips">${tags(slot.claim.tags)}</span></article>`;
         }).join('')}</div></section>`;
       }).join('')}</div>
       <aside class="board-side" aria-label="Dietary coverage and guests"><section class="card panel compact-coverage"><h2>Dietary coverage</h2><p class="small muted">Based on guests' needs and dish tags.</p>${coverageMeter(coverage)}<a class="btn btn-ghost btn-sm" data-board-nav href="${coveragePath}">Details →</a></section><section class="card panel guest-panel" aria-label="Guests"><h2>Who's coming <span class="muted small">(${participants.length})</span></h2><ul class="people">${participants.map(p=>`<li>${avatar(p)}<div class="person"><span>${escape(p.name)}${p.id===participant.id?' (you)':''}</span><div class="chips">${p.role==='host'?'<span class="tag">Host</span>':''}${tags(p.needs)}</div></div></li>`).join('')}</ul></section></aside></div></div>`;
@@ -197,6 +208,86 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     status();
     main.querySelectorAll('[data-slot]').forEach(button=>button.onclick=()=>openDialog(button.dataset.slot,button.classList.contains('release')));
     if (focusedSlot) (main.querySelector(`[data-slot="${focusedSlot}"]`) || main.querySelector('#board-groups'))?.focus();
+  }
+  function drawHost() {
+    document.title='Dishpatch — Host settings';
+    const focused=main.contains(document.activeElement)?document.activeElement.dataset.control:null;
+    const {event,slots}=data;
+    main.innerHTML=`<div class="wrap"><div class="settings">
+      <a class="btn btn-ghost" data-board-nav href="/events/${id}">← Back to board</a><h1 tabindex="-1">Host settings</h1>
+      <div id="board-offline" class="banner banner-err" role="status" ${offline?'':'hidden'}>Connection lost. Reconnecting… Changes are paused.</div>
+      <section class="card setting"><div><h3>Lock the board</h3><p class="small muted" id="lock-help">Stops new claims and releases. Guests can still see the board.</p></div><button class="switch" role="switch" aria-checked="${Boolean(event.locked)}" aria-label="Lock the board" aria-describedby="lock-help" data-control="lock" data-host-action="lock"></button></section>
+      <section class="card invite-setting"><div class="setting"><div><h3>Make a new invite link</h3><p class="small muted">The old link stops working. People who already joined stay on the board.</p></div><button class="btn btn-secondary" data-control="rotate" data-host-action="rotate">New link</button></div>${newInvite?`<div class="field rotated-link"><label id="new-invite-label">Guest invite link</label><div class="linkbox"><code tabindex="0" aria-labelledby="new-invite-label">${escape(location.origin+newInvite)}</code><button class="btn btn-secondary btn-sm" data-copy-invite>Copy</button></div></div>`:''}</section>
+      <section class="card panel"><h3>Slots</h3><p class="small muted" id="slot-help">Add open slots or remove empty ones. Remove a claim first to delete a claimed slot. Up to 12 per category, 40 in total.</p><div class="slot-config host-slots">${categories.map((category,index)=>{
+        const group=slots.filter(s=>s.category===category),claimed=group.filter(s=>s.claim).length;
+        const reason=event.locked?'Unlock the board to change slots.':group.length===claimed?'Remove a claim first':slots.length<=1?'Keep at least one slot on the board.':'';
+        return `<div class="line"><span class="cat-dot" style="--c:var(--cat-${category})">${labels[index]} <span class="muted small">· ${claimed} claimed</span></span><span class="stepper" data-category="${category}"><button aria-label="Remove an empty ${category} slot" title="${reason}" data-control="less-${category}" data-host-action="less" data-unavailable="${Boolean(reason)}">−</button><span aria-live="polite">${group.length}</span><button aria-label="Add a ${category} slot" data-control="more-${category}" data-host-action="more" data-unavailable="${Boolean(event.locked || group.length>=12 || slots.length>=40)}">+</button></span></div>`;
+      }).join('')}</div><p class="xs muted">${slots.length} of 40 slots${event.locked?' · Unlock the board to change slots.':''}</p><p class="err" role="alert" ${slotError?'':'hidden'}>${escape(slotError)}</p></section>
+      <section class="card setting danger-zone"><div><h3>Delete this board</h3><p class="small muted">Removes the board, every claim and every guest name now. This can't be undone.</p></div><button class="btn btn-danger" data-control="delete" data-host-action="delete">Delete board</button></section>
+      </div></div>`;
+    bindNavigation();status();
+    main.querySelectorAll('[data-host-action]').forEach(button=>button.onclick=()=>{
+      const action=button.dataset.hostAction;
+      if (action==='delete') return confirmDelete();
+      if (action==='lock') return saveHost('', 'PATCH',{locked:!data.event.locked},data.event.locked?'Board unlocked':'Board locked');
+      if (action==='rotate') return saveHost('/invite/rotate','POST',{},'New invite link ready');
+      return saveHost('/slots',action==='more'?'POST':'DELETE',{category:button.closest('[data-category]').dataset.category},'Slots updated');
+    });
+    main.querySelectorAll('.stepper').forEach(stepper=>stepper.onkeydown=e=>{
+      if (!['ArrowUp','ArrowDown'].includes(e.key)) return;
+      e.preventDefault();stepper.querySelector(`[data-host-action="${e.key==='ArrowUp'?'more':'less'}"]`).click();
+    });
+    const copy=main.querySelector('[data-copy-invite]');
+    if (copy) copy.onclick=async()=>{
+      const code=main.querySelector('.rotated-link code');
+      try {await navigator.clipboard.writeText(code.textContent);toast('Invite link copied');}
+      catch {const range=document.createRange();range.selectNodeContents(code);const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);code.focus();toast('Press Ctrl/⌘+C to copy',true);}
+    };
+    if (focused) main.querySelector(`[data-control="${focused}"]`)?.focus();
+  }
+  async function saveHost(suffix,method,input,message) {
+    if (saving || !ready) return;
+    saving=true;deleting=method==='DELETE' && !suffix;slotError='';status();
+    try {
+      const result=await api(`/api/events/${id}${suffix}`,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(input)});
+      if (stopped) return;
+      if (method==='DELETE' && !suffix) {navigate('/');toast('Board deleted');return;}
+      if (result.invitePath) newInvite=result.invitePath;
+      toast(message);await load();
+    } catch(err) {
+      if (stopped) return;
+      if ([401,403,404].includes(err.status)) return missing();
+      const message=err.status?err.message:"Couldn't save — try again";
+      if (suffix==='/slots') slotError=message;
+      if (deleteDialog) {const banner=deleteDialog.querySelector('[role="alert"]');banner.hidden=false;banner.textContent=message;}
+      toast(message,true);
+      // A lost response may have committed. Reconcile before further changes.
+      await load();
+    } finally {
+      saving=false;deleting=false;
+      if (!stopped) {draw();updateDelete();}
+    }
+  }
+  function updateDelete() {
+    if (!deleteDialog) return;
+    deleteDialog.querySelector('input').disabled=saving;
+    deleteDialog.querySelector('[data-keep]').disabled=saving;
+    const submit=deleteDialog.querySelector('[type="submit"]');
+    submit.disabled=saving || !ready || deleteDialog.querySelector('input').value!==data.event.title;
+    submit.textContent=saving?'Deleting…':'Delete for everyone';
+    submit.setAttribute('aria-busy',String(saving));
+  }
+  function confirmDelete() {
+    if (deleteDialog || !ready) return;
+    deleteDialog=document.createElement('dialog');deleteDialog.className='claim-dialog';
+    deleteDialog.setAttribute('role','alertdialog');deleteDialog.setAttribute('aria-modal','true');deleteDialog.setAttribute('aria-labelledby','delete-title');deleteDialog.setAttribute('aria-describedby','delete-help');
+    deleteDialog.innerHTML=`<form><h2 id="delete-title">Delete “${escape(data.event.title)}”?</h2><p class="muted" id="delete-help">${data.participants.length} guests and ${data.slots.filter(s=>s.claim).length} claims will be removed for everyone, right now. Type the event name to confirm.</p><div class="banner banner-err" role="alert" hidden></div><div class="field"><label for="delete-name">Event name</label><input class="input" id="delete-name" autocomplete="off" placeholder="${escape(data.event.title)}"></div><div class="actions"><button type="button" class="btn btn-secondary" data-keep>Keep board</button><button type="submit" class="btn btn-danger" disabled>Delete for everyone</button></div></form>`;
+    document.body.append(deleteDialog);deleteDialog.showModal();deleteDialog.querySelector('input').focus();
+    const keep=()=>{if(saving)return;deleteDialog.close();deleteDialog.remove();deleteDialog=null;main.querySelector('[data-control="delete"]')?.focus();};
+    deleteDialog.querySelector('[data-keep]').onclick=keep;
+    deleteDialog.oncancel=e=>{e.preventDefault();keep();};
+    deleteDialog.querySelector('input').oninput=updateDelete;
+    deleteDialog.querySelector('form').onsubmit=e=>{e.preventDefault();if(deleteDialog.querySelector('input').value===data.event.title)saveHost('','DELETE',{title:deleteDialog.querySelector('input').value},'Board deleted');};
   }
   function bindNavigation() {
     main.querySelectorAll('[data-board-nav]').forEach(link=>link.onclick=e=>{if(e.button===0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey){e.preventDefault();navigate(link.getAttribute('href'));}});
@@ -221,7 +312,10 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
       const owner=data.participants.find(p=>p.id===value.claim?.participantId);
       if (dialog && !releasing && selectedSlot===value.id && value.claim && value.claim.participantId!==data.participant.id) dialogError(`${owner?.name || 'Another guest'} just claimed this slot. Pick another open slot.`,true);
       announce(value.claim?`${owner?.name || 'A guest'} claimed ${value.claim.dish} in ${labels[categories.indexOf(value.category)]}.`:'The open slots have been updated.');
-    } else if (type==='event.updated') { Object.assign(data.event,value); announce('Event details updated.'); }
+    } else if (type==='event.updated') {
+      Object.assign(data.event,value); announce('Event details updated.');
+      if (value.locked && dialog && !busy) closeDialog();
+    }
     data.seq=seq; draw(type==='slot.claimed'?value.id:undefined);
   }
   function connect() {
@@ -238,7 +332,12 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     stream.addEventListener('presence',event=>{ if (source!==stream || stopped) return; lastMessage=Date.now(); count=JSON.parse(event.data).count; status(); });
     for (const type of ['participant.joined','participant.updated','participant.removed','slot.claimed','slot.released','slot.updated','slot.removed','event.updated']) stream.addEventListener(type,event=>{ if (source===stream) apply(type,event); });
     stream.addEventListener('resync',()=>{ if (source===stream) load(); });
-    stream.addEventListener('event.deleted',()=>{ if (source===stream) missing(); });
+    stream.addEventListener('event.deleted',()=>{
+      if (source!==stream) return;
+      // The deletion notification can beat the HTTP response to the host.
+      if (deleting) {navigate('/');toast('Board deleted');}
+      else missing();
+    });
     stream.onerror=async()=>{
       if (source!==stream || stopped) return;
       disconnected();
@@ -256,7 +355,10 @@ export function mountBoard(main,id,api,notFound,fullCoverage=false,navigate=path
     try {
       const snapshot=await api(`/api/events/${id}`);
       if (stopped || version!==loadVersion) return;
-      const first=!data; data=snapshot; slotVersions.clear(); optimistic=null; draw(); if (first) main.querySelector('h1').focus();
+      if (hostSettings && snapshot.participant.role!=='host') return missing();
+      const first=!data; data=snapshot; slotVersions.clear(); optimistic=null;
+      if (data.event.locked && dialog && !busy) closeDialog();
+      draw(); if (first) main.querySelector('h1').focus();
       const current=data.slots.find(s=>s.id===selectedSlot);
       if (dialog && !releasing && current?.claim) {
         const owner=data.participants.find(p=>p.id===current.claim.participantId);

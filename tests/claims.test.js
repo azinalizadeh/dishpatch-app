@@ -31,7 +31,7 @@ test('claims: 50-way race, capacity, validation, authorization, ownership and du
     assert.equal(afterRace.slots.filter(s=>s.claim).length,1);
     assert.equal(afterRace.seq,initial.seq+1);
     const other=cookies[(winner+1)%50];
-    for (const cookie of [other,host]) {
+    for (const cookie of [other]) {
       const denied=await request(claim(0),'DELETE',undefined,cookie);
       assert.equal(denied.status,403); assert.equal((await denied.json()).code,'NOT_OWNER');
     }

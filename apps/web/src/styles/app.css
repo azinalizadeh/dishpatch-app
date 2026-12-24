@@ -177,6 +177,23 @@ h1[tabindex="-1"]:focus{outline:none}
 .coverage-rules{margin-top:16px}
 .coverage-rules ul{padding-left:20px;margin-top:8px;display:flex;flex-direction:column;gap:4px}
 @media(max-width:720px){.mobile-cov{display:flex}.compact-coverage{display:none}}
+.settings{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:var(--s5)}
+.settings>a{padding:0;align-self:flex-start}
+.setting{display:flex;justify-content:space-between;align-items:center;gap:var(--s5);padding:var(--s5)}
+.setting>div{min-width:0}.setting .btn{flex:none}
+.switch{width:56px;height:32px;border-radius:var(--r-pill);background:var(--border-ui);position:relative;border:0;cursor:pointer;flex:none}
+.switch::after{content:"";position:absolute;top:4px;left:4px;width:24px;height:24px;border-radius:50%;background:#fff;transition:left var(--dur-base) var(--ease)}
+.switch[aria-checked="true"]{background:var(--primary)}.switch[aria-checked="true"]::after{left:28px}
+.switch:disabled{opacity:.6;cursor:not-allowed}
+.danger-zone{border-color:var(--error)}
+.rotated-link{margin:0 var(--s5) var(--s5)}
+.host-slots{margin-top:12px}.host-slots .cat-dot{flex-wrap:wrap}
+.settings .err{color:var(--error);font-size:14px;font-weight:600}
+.board-head{display:flex;align-items:center;justify-content:space-between;gap:24px}
+.board-head>.btn{flex:none}
+.locked-banner{margin-bottom:16px}
+.slot.claimed:has(.release) .dish{padding-right:32px}
+@media(max-width:720px){.board-head{align-items:flex-start;flex-direction:column;gap:12px}.board-head .btn{display:inline-flex}.setting{flex-direction:column;align-items:flex-start;padding:var(--s4)}.host-slots .cat-dot{gap:4px}.host-slots .line{gap:8px}.host-slots .cat-dot>.muted{width:100%;padding-left:16px}}
 .claim-dialog{width:520px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:32px;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);color:var(--ink);box-shadow:var(--e3);overflow-y:auto}
 .claim-dialog::backdrop{background:rgba(10,20,15,.48)}
 .claim-dialog form{display:flex;flex-direction:column;gap:24px}

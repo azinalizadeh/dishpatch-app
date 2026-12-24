@@ -27,6 +27,9 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
     db.prepare('INSERT INTO participants VALUES (?, ?, ?, ?, ?, ?)').run(randomUUID(), event.id, event.hostName, event.hostName.toLowerCase(), '[]', 'host');
   }
   db.exec("UPDATE sessions SET participantId=(SELECT id FROM participants WHERE eventId=sessions.eventId AND role='host') WHERE participantId IS NULL");
+  if (!db.prepare('PRAGMA table_info(events)').all().some(column => column.name === 'locked')) {
+    db.exec('ALTER TABLE events ADD COLUMN locked INTEGER NOT NULL DEFAULT 0');
+  }
   const live = createLiveBoard(db);
   const cleanup = () => {
     db.prepare('DELETE FROM events WHERE date < ?').run(new Date(Date.now() - 14*86400000).toISOString());
@@ -56,7 +59,61 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
     const preview = value => db.prepare('SELECT id,title,date,location,hostName FROM events WHERE invite=? AND date>=?').get(value, new Date(Date.now()-14*86400000).toISOString());
     const guestCount = id => db.prepare('SELECT COUNT(*) AS count FROM participants WHERE eventId=?').get(id).count;
     try {
-      if (['POST','DELETE'].includes(req.method) && req.headers.origin && ![`http://${req.headers.host}`,`https://${req.headers.host}`].includes(req.headers.origin)) return send(403, {code:'ORIGIN_REJECTED'});
+      if (['POST','PATCH','DELETE'].includes(req.method) && req.headers.origin && ![`http://${req.headers.host}`,`https://${req.headers.host}`].includes(req.headers.origin)) return send(403, {code:'ORIGIN_REJECTED'});
+      const hostRoute=route.match(/^\/api\/events\/([\w-]+)(\/invite\/rotate|\/slots(?:\/([\w-]+))?)?$/);
+      if (hostRoute && ['POST','PATCH','DELETE'].includes(req.method)) {
+        const [,id,action,slotId]=hostRoute;
+        const participant=authorized(id);
+        const event=db.prepare('SELECT title,locked FROM events WHERE id=? AND date>=?').get(id,new Date(Date.now()-14*86400000).toISOString());
+        if (!participant || !event) return missing();
+        if (participant.role!=='host') return send(403,{code:'HOST_ONLY',message:'Only the host can change this board.'});
+        let input={};
+        if (req.method==='PATCH' || action==='/slots' || (!action && req.method==='DELETE')) {
+          let raw='';
+          for await (const chunk of req) { raw+=chunk; if (Buffer.byteLength(raw)>16384) return send(413,{message:'Request too large.'}); }
+          try { input=JSON.parse(raw); } catch { return send(400,{code:'VALIDATION',message:'Invalid JSON.'}); }
+          if (!input || typeof input!=='object' || Array.isArray(input)) return send(400,{code:'VALIDATION',message:'Invalid input.'});
+        }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const fail=(status,code,message)=>{db.exec('ROLLBACK');send(status,{code,message});};
+          // The body was read asynchronously; re-check current board state.
+          const current=db.prepare('SELECT title,locked FROM events WHERE id=?').get(id);
+          if (!current || !authorized(id)) {db.exec('ROLLBACK');return missing();}
+          let result={};
+          if (!action && req.method==='PATCH') {
+            if (typeof input.locked!=='boolean' || Object.keys(input).some(key=>key!=='locked')) return fail(400,'VALIDATION','Choose whether the board is locked.');
+            db.prepare('UPDATE events SET locked=? WHERE id=?').run(Number(input.locked),id);
+            result={locked:input.locked};
+          } else if (action==='/invite/rotate' && req.method==='POST') {
+            const invite=token(); db.prepare('UPDATE events SET invite=? WHERE id=?').run(invite,id);
+            result={invitePath:`/e/${invite}`};
+          } else if (action?.startsWith('/slots') && ['POST','DELETE'].includes(req.method)) {
+            if (current.locked) return fail(423,'BOARD_LOCKED','Unlock the board to change slots.');
+            const slots=live.snapshot(id).slots;
+            if (req.method==='POST' && !slotId) {
+              if (!categories.includes(input.category)) return fail(400,'VALIDATION','Choose a slot category.');
+              if (slots.length>=40 || slots.filter(s=>s.category===input.category).length>=12) return fail(409,'SLOT_LIMIT','Choose at most 12 slots per category and 40 in total.');
+              db.prepare('INSERT INTO slots VALUES (?,?,?)').run(randomUUID(),id,input.category);
+            } else if (req.method==='DELETE') {
+              if (!slotId && !categories.includes(input.category)) return fail(400,'VALIDATION','Choose a slot category.');
+              const slot=slotId?slots.find(s=>s.id===slotId):slots.filter(s=>s.category===input.category && !s.claim).at(-1);
+              if (!slot) {
+                if (!slotId && slots.some(s=>s.category===input.category)) return fail(409,'SLOT_CLAIMED','Remove the claim first');
+                db.exec('ROLLBACK');return missing();
+              }
+              if (slot.claim) return fail(409,'SLOT_CLAIMED','Remove the claim first');
+              if (slots.length<=1) return fail(409,'SLOT_MINIMUM','Keep at least one slot on the board.');
+              db.prepare('DELETE FROM slots WHERE id=? AND eventId=?').run(slot.id,id);
+            } else {db.exec('ROLLBACK');return missing();}
+          } else if (!action && req.method==='DELETE') {
+            if (input.title!==current.title) return fail(400,'VALIDATION','Type the exact event name to confirm.');
+            db.prepare('DELETE FROM events WHERE id=?').run(id);
+            db.exec('COMMIT');res.writeHead(204);return res.end();
+          } else {db.exec('ROLLBACK');return missing();}
+          db.exec('COMMIT');return send(200,result);
+        } catch(err) {db.exec('ROLLBACK');throw err;}
+      }
       const claimRoute=route.match(/^\/api\/events\/([\w-]+)\/slots\/([\w-]+)\/claim$/);
       if (claimRoute && ['POST','DELETE'].includes(req.method)) {
         const [,eventId,slotId]=claimRoute;
@@ -74,6 +131,7 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
           const participant=authorized(eventId);
           const slot=db.prepare('SELECT s.id,s.category FROM slots s JOIN events e ON e.id=s.eventId WHERE s.id=? AND s.eventId=? AND e.date>=?').get(slotId,eventId,new Date(Date.now()-14*86400000).toISOString());
           if (!participant || !slot) { db.exec('ROLLBACK'); return missing(); }
+          if (db.prepare('SELECT locked FROM events WHERE id=?').get(eventId).locked) { db.exec('ROLLBACK'); return send(423,{code:'BOARD_LOCKED',message:'The board is locked. Changes are closed.'}); }
           const claim=db.prepare('SELECT c.*,p.name FROM claims c JOIN participants p ON p.id=c.participantId WHERE c.slotId=?').get(slotId);
           if (req.method==='POST') {
             const result=validateClaim(input);
@@ -88,8 +146,8 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
             }
             db.prepare('INSERT INTO claims (slotId,participantId,dish,tags) VALUES (?,?,?,?)').run(slotId,participant.id,result.data.dish,JSON.stringify(result.data.tags));
           } else {
-            if (!claim || claim.participantId!==participant.id) { db.exec('ROLLBACK'); return send(403,{code:'NOT_OWNER',message:"That isn't your claim."}); }
-            db.prepare('DELETE FROM claims WHERE slotId=? AND participantId=?').run(slotId,participant.id);
+            if (!claim || (claim.participantId!==participant.id && participant.role!=='host')) { db.exec('ROLLBACK'); return send(403,{code:'NOT_OWNER',message:"That isn't your claim."}); }
+            db.prepare('DELETE FROM claims WHERE slotId=?').run(slotId);
           }
           const snapshot=live.snapshot(eventId);
           db.exec('COMMIT');
@@ -139,7 +197,7 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
           const hostToken = token();
           db.exec('BEGIN');
           try {
-            db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.id, event.title, event.date, event.location, event.hostName, event.invite, hash(hostToken));
+            db.prepare('INSERT INTO events (id,title,date,location,hostName,invite,hostHash) VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.id, event.title, event.date, event.location, event.hostName, event.invite, hash(hostToken));
             db.prepare('INSERT INTO participants VALUES (?, ?, ?, ?, ?, ?)').run(randomUUID(),event.id,event.hostName,event.hostName.toLowerCase(),'[]','host');
             const insert = db.prepare('INSERT INTO slots VALUES (?, ?, ?)');
             for (const category of categories) for (let i=0;i<event.slots[category];i++) insert.run(randomUUID(), event.id, category);
@@ -172,10 +230,11 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
         db.exec('BEGIN');
         try {
           participant=authorized(id);
-          event=participant && db.prepare('SELECT id,title,date,location,hostName,invite FROM events WHERE id=? AND date>=?').get(id, new Date(Date.now()-14*86400000).toISOString());
+          event=participant && db.prepare('SELECT id,title,date,location,hostName,invite,locked FROM events WHERE id=? AND date>=?').get(id, new Date(Date.now()-14*86400000).toISOString());
           if (event && !match[2]) snapshot=live.snapshot(id);
         } finally { db.exec('COMMIT'); }
         if (!participant || !event) return missing();
+        event.locked=Boolean(event.locked);
         if (match[2]) {
           if (req.method === 'HEAD') { res.writeHead(200, {'Content-Type':'text/event-stream'}); return res.end(); }
           return live.connect(req,res,id,()=>authorized(id),url);

@@ -1,4 +1,4 @@
-# Dishpatch — Features 1–5
+# Dishpatch — Features 1–6
 
 Create a potluck board and get separate guest and private host links. The create and share screens follow the supplied root `mockup.html` and design specification (the referenced `design/` folder was not present).
 
@@ -34,7 +34,15 @@ To try live updates, create a board, save your host link, and choose "Go to the 
 
 Joined guests can click an open slot, enter a dish name (1–60 characters), choose dietary tags, and claim it. Each guest can bring up to three dishes. Their cards have a release button with a confirmation dialog. Both actions update other open boards live, including the category and overall counts. The claim dialog is a centered modal on desktop and a bottom sheet on mobile, with keyboard focus handling, optimistic cards, rollback and retry errors. Claims pause while disconnected.
 
-To try the race, open the same free slot's dialog in two joined browsers, then claim it in one. The other dialog names the guest who just took it. Simultaneous submissions also produce exactly one winner. Only the owner can release a claim, including through the API; hosts have no ownership bypass. Host controls are not implemented.
+To try the race, open the same free slot's dialog in two joined browsers, then claim it in one. The other dialog names the guest who just took it. Simultaneous submissions also produce exactly one winner. Guests can only release their own claims; hosts can remove any claim on an unlocked board.
+
+Open the saved private host link, then choose **Host settings** on the board (also available on mobile). The settings screen follows the supplied mockup, with system dark mode and responsive cards. Hosts can lock/unlock the board, add or remove empty slots in all five categories, rotate the guest invite, and delete the board. Slot counts stay within 0–12 per category and 1–40 overall. Claimed slots must have their claim removed first, using the × button on the board and its confirmation dialog.
+
+Locking broadcasts to every viewer: open slots become Closed, release buttons disappear, open claim dialogs close, and the API rejects claims/releases and slot edits with `423 BOARD_LOCKED`. Unlock before adjusting slots or removing a claim. New invites invalidate the old invite immediately while existing participant sessions keep working. The new link appears inline with Copy and a manual clipboard fallback. Delete requires typing the exact event name; it removes the board, slots, claims, participants, sessions and durable event history. The deleting host returns to the create screen with a confirmation toast, and other connected viewers see the generic not-found screen.
+
+Host actions are authorized on the server with the board's host session. Guest requests receive `403 HOST_ONLY`; guest visits to `/events/:eventId/host` show the same generic not-found screen as unknown routes and invalid private host links. Private host tokens are exchanged for a session and removed from the address bar. The existing database is migrated automatically to add the persistent lock state.
+
+Host API: `PATCH /api/events/:id` with `{locked}`, `POST /api/events/:id/invite/rotate`, `POST /api/events/:id/slots` with `{category}`, `DELETE /api/events/:id/slots` with `{category}` (removes an empty slot), or `DELETE /api/events/:id/slots/:slotId` for a particular empty slot. `DELETE /api/events/:id` requires `{title}` matching exactly. Host claim removal uses the existing claim DELETE endpoint. Slot edits and lock events use the existing durable live journal and transactional checks.
 
 Dietary coverage compares each listed need with claimed dish tags. Vegan dishes also count as Vegetarian and Dairy-free; guest needs are counted as selected. A need is Gap when no dishes fit, Thin when there is no compatible main or only one compatible dish, and Covered when there is a compatible main plus another compatible dish. Rows sort by Gap, Thin, then Covered, with guest count breaking ties. Coverage does not estimate serving quantities or infer any other dietary suitability.
 

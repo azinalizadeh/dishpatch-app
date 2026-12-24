@@ -16,6 +16,7 @@ function toast(text, persistent = false) {
 }
 async function api(url, options) {
   const res = await fetch(url, options);
+  if (res.status===204) return {};
   const data = await res.json();
   if (!res.ok) throw Object.assign(new Error(data.message || 'Please try again.'), data, { status: res.status });
   return data;
@@ -223,11 +224,11 @@ async function render() {
   if (host) {
     history.replaceState({}, '', '/');
     try { const data = await api(`/api/host-links/${host[1]}/session`, post({})); history.replaceState({}, '', `/events/${data.eventId}`); return render(); }
-    catch (err) { return notice(err.status===404?'Nothing on this plate':'Couldn’t open your host link',err.status===404?"This board doesn't exist, was deleted, or you don't have access.":'Please check your connection and reopen the saved host link.'); }
+    catch (err) { return err.status===404?notFound():notice('Couldn’t open your host link','Please check your connection and reopen the saved host link.'); }
   }
-  const eventRoute = path.match(/^\/events\/([\w-]+)(\/share|\/coverage)?$/);
+  const eventRoute = path.match(/^\/events\/([\w-]+)(\/share|\/coverage|\/host)?$/);
   if (eventRoute) {
-    if (eventRoute[2]!=='/share') { disposeBoard=mountBoard(main,eventRoute[1],api,notFound,eventRoute[2]==='/coverage',navigate); return; }
+    if (eventRoute[2]!=='/share') { disposeBoard=mountBoard(main,eventRoute[1],api,notFound,eventRoute[2]==='/coverage',navigate,eventRoute[2]==='/host',toast); return; }
     try {
       const data = await api(`/api/events/${eventRoute[1]}`);
       if (location.pathname!==path) return;

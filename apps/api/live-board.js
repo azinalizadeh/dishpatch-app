@@ -36,6 +36,9 @@ export function createLiveBoard(db) {
   db.exec(`CREATE TRIGGER IF NOT EXISTS board_updated AFTER UPDATE OF title,date,location,hostName ON events BEGIN
     ${journal('NEW.id','event.updated',"json_object('title',NEW.title,'date',NEW.date,'location',NEW.location,'hostName',NEW.hostName)")} END;`);
 
+  db.exec(`CREATE TRIGGER IF NOT EXISTS board_lock_updated AFTER UPDATE OF locked ON events BEGIN
+    ${journal('NEW.id','event.updated',"json_object('locked',json(CASE WHEN NEW.locked THEN 'true' ELSE 'false' END))")} END;`);
+
   const cursor=id=>db.prepare('SELECT seq FROM board_cursors WHERE eventId=?').get(id)?.seq;
   const clients=new Map();
   function write(client,type,data,seq) {
