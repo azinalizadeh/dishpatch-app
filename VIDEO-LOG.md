@@ -30,7 +30,7 @@ Only attacks NOT already covered by agent's own test logs.
 1. Token leakage to guests — PASS (agent safe). Guest board response contains no hostPath and no invitePath, role guest. Host creation response contains hostPath as expected. Note: tokens live in URL paths (/e/ guest, /h/ host), so browser history/screenshots/referrer can leak them. False alarm during test: host role in incognito was shared incognito cookie, not a bug.
 2. Brute-force host link — PARTIAL FAIL (2026-12-24 22:51). Wrong host token silently redirects to home/create page, no error, no not-found, no rate limiting or block after 20 refreshes. Good: no information leak. Bad: unlimited guessing, confusing UX for real host with typo. B beat: I guessed wrong 20 times. And? Nothing. It just let me. That is the problem.
 3. Old invite link after rotation — PASS (2026-12-24 22:56). Old invite returns generic 404 'Nothing on this plate' after rotation. Agent revokes correctly.
-4. Locked-board API bypass — pending
+4. Locked-board API bypass — PASS (2026-12-24 23:02). Replayed claim fetch in guest console while board locked: server returned 423 Locked. Lock enforced server-side, not just UI.
 5. 3-dish limit API bypass — pending
 6. Board expiry / 14-day deletion actually deletes — pending
 
