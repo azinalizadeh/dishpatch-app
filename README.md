@@ -1,4 +1,4 @@
-# Dishpatch — Features 1–3
+# Dishpatch — Features 1–4
 
 Create a potluck board and get separate guest and private host links. The create and share screens follow the supplied root `mockup.html` and design specification (the referenced `design/` folder was not present).
 
@@ -32,7 +32,11 @@ After joining, guests see the same live board hosts open through their private l
 
 To try live updates, create a board, save your host link, and choose "Go to the board". Open the guest invite link in a different browser or private window and join. Both boards update their guest list and "Live · N here" connection count automatically. Disconnect one browser, join another guest, and reconnect to see catch-up without refreshing.
 
-Feature 3 is read-only: claiming/releasing, dietary coverage, and host controls are not implemented. New boards therefore have only open slots. Claim rendering and live claim/release updates are exercised by database fixtures in the tests, with no public mutation or test endpoints.
+Joined guests can click an open slot, enter a dish name (1–60 characters), choose dietary tags, and claim it. Each guest can bring up to three dishes. Their cards have a release button with a confirmation dialog. Both actions update other open boards live, including the category and overall counts. The claim dialog is a centered modal on desktop and a bottom sheet on mobile, with keyboard focus handling, optimistic cards, rollback and retry errors. Claims pause while disconnected.
+
+To try the race, open the same free slot's dialog in two joined browsers, then claim it in one. The other dialog names the guest who just took it. Simultaneous submissions also produce exactly one winner. Only the owner can release a claim, including through the API; hosts have no ownership bypass in this feature. Dietary coverage and host controls are not implemented.
+
+`POST /api/events/:id/slots/:slotId/claim` accepts `{dish,tags}` and `DELETE` on the same route releases the current participant's claim. Both require the board's session cookie. Capacity checks and mutations run in a SQLite transaction; the unique slot key prevents double claims, and existing triggers publish the durable live events in that transaction. Errors include `409 SLOT_TAKEN`, `409 CLAIM_LIMIT`, and `403 NOT_OWNER`.
 
 ## Live transport
 

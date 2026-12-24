@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validate, validateJoin, categories } from '../../packages/shared/validation.js';
+import { validate, validateJoin, validateClaim, categories } from '../../packages/shared/validation.js';
 import { createLiveBoard } from './live-board.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -56,8 +56,47 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
     const preview = value => db.prepare('SELECT id,title,date,location,hostName FROM events WHERE invite=? AND date>=?').get(value, new Date(Date.now()-14*86400000).toISOString());
     const guestCount = id => db.prepare('SELECT COUNT(*) AS count FROM participants WHERE eventId=?').get(id).count;
     try {
+      if (['POST','DELETE'].includes(req.method) && req.headers.origin && ![`http://${req.headers.host}`,`https://${req.headers.host}`].includes(req.headers.origin)) return send(403, {code:'ORIGIN_REJECTED'});
+      const claimRoute=route.match(/^\/api\/events\/([\w-]+)\/slots\/([\w-]+)\/claim$/);
+      if (claimRoute && ['POST','DELETE'].includes(req.method)) {
+        const [,eventId,slotId]=claimRoute;
+        let input;
+        if (req.method==='POST') {
+          let raw='';
+          for await (const chunk of req) { raw+=chunk; if (Buffer.byteLength(raw)>16384) return send(413,{message:'Request too large.'}); }
+          try { input=JSON.parse(raw); } catch { return send(400,{code:'VALIDATION',errors:{dish:'Invalid JSON.'}}); }
+        }
+        // No asynchronous work inside the transaction: capacity, ownership and
+        // the durable live event commit together. The slot primary key is the
+        // final database guarantee that a slot can have only one claim.
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          const participant=authorized(eventId);
+          const slot=db.prepare('SELECT s.id,s.category FROM slots s JOIN events e ON e.id=s.eventId WHERE s.id=? AND s.eventId=? AND e.date>=?').get(slotId,eventId,new Date(Date.now()-14*86400000).toISOString());
+          if (!participant || !slot) { db.exec('ROLLBACK'); return missing(); }
+          const claim=db.prepare('SELECT c.*,p.name FROM claims c JOIN participants p ON p.id=c.participantId WHERE c.slotId=?').get(slotId);
+          if (req.method==='POST') {
+            const result=validateClaim(input);
+            if (result.errors) { db.exec('ROLLBACK'); return send(400,{code:'VALIDATION',errors:result.errors}); }
+            if (claim) {
+              const snapshot=live.snapshot(eventId);
+              db.exec('ROLLBACK');
+              return send(409,{code:'SLOT_TAKEN',message:`${claim.name} just claimed this slot. Pick another open slot.`,slot:snapshot.slots.find(s=>s.id===slotId),seq:snapshot.seq});
+            }
+            if (db.prepare('SELECT COUNT(*) AS n FROM claims c JOIN slots s ON s.id=c.slotId WHERE s.eventId=? AND c.participantId=?').get(eventId,participant.id).n>=3) {
+              db.exec('ROLLBACK'); return send(409,{code:'CLAIM_LIMIT',message:"You're already bringing 3 dishes — release one to claim another"});
+            }
+            db.prepare('INSERT INTO claims (slotId,participantId,dish,tags) VALUES (?,?,?,?)').run(slotId,participant.id,result.data.dish,JSON.stringify(result.data.tags));
+          } else {
+            if (!claim || claim.participantId!==participant.id) { db.exec('ROLLBACK'); return send(403,{code:'NOT_OWNER',message:"That isn't your claim."}); }
+            db.prepare('DELETE FROM claims WHERE slotId=? AND participantId=?').run(slotId,participant.id);
+          }
+          const snapshot=live.snapshot(eventId);
+          db.exec('COMMIT');
+          return send(200,{slot:snapshot.slots.find(s=>s.id===slotId),seq:snapshot.seq});
+        } catch (err) { db.exec('ROLLBACK'); throw err; }
+      }
       if (req.method === 'POST') {
-        if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) return send(403, { code: 'ORIGIN_REJECTED' });
         if (inviteMatch && inviteMatch[2]) {
           if (!preview(inviteMatch[1])) return invalidInvite();
           let raw = '';

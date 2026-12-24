@@ -21,7 +21,8 @@ test('host and guest boards stay live, render claims, catch up offline and resyn
     await expect(host).toHaveURL(base+'/events/'+created.event.id);
     await expect(host.getByText('Live · 1 here')).toBeVisible();
     await expect(host.getByText('0 of 12 claimed')).toBeVisible();
-    await expect(host.getByRole('button',{name:/Claim|Host settings/})).toHaveCount(0);
+    await expect(host.getByRole('button',{name:/Claim open/})).toHaveCount(12);
+    await expect(host.getByRole('button',{name:'Host settings'})).toHaveCount(0);
     await guest.goto(base+created.invitePath); await guest.getByLabel('Your name').fill('Priya');
     await guest.getByRole('button',{name:'Vegan',exact:true}).click();
     await guest.getByRole('button',{name:'Join the board'}).click();

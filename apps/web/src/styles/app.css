@@ -22,7 +22,7 @@ a.btn{text-decoration:none}
 .field{display:flex;flex-direction:column;gap:var(--s1)} .field label{font-weight:700;font-size:14px}
 .input{min-height:48px;border-radius:var(--r-md);border:1.5px solid var(--border-ui);background:var(--surface);color:var(--ink);padding:0 var(--s4);font:inherit}
 .input:focus{outline:3px solid var(--focus);outline-offset:1px}
-.input.is-error{border-color:var(--error)} .field .err{color:var(--error);font-size:14px;font-weight:600}
+.input.is-error,.input[aria-invalid="true"]{border-color:var(--error)} .field .err{color:var(--error);font-size:14px;font-weight:600}
 .chips{display:flex;flex-wrap:wrap;gap:var(--s2)}
 .chip{display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 var(--s4);border-radius:var(--r-pill);border:1.5px solid var(--border-ui);background:var(--surface);color:var(--ink);font-size:14px;font-weight:600;cursor:pointer}
 .chip[aria-pressed="true"]{background:var(--primary-soft);border-color:var(--primary);color:var(--ink)}
@@ -116,7 +116,7 @@ h1[tabindex="-1"]:focus{outline:none}
 .chip:disabled{opacity:.6;cursor:not-allowed}
 .plate{width:160px;height:160px}
 @media(max-width:720px){.join-card{padding:24px}}
-/* Live board: read-only slots until Feature 4. */
+/* Live board */
 .board-head{margin-bottom:var(--s5)}
 .board-head h1{overflow-wrap:anywhere}
 .board-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--s5);align-items:start}
@@ -149,3 +149,19 @@ h1[tabindex="-1"]:focus{outline:none}
 .board-skeleton-guests{height:220px}
 @media(max-width:1023px){.board-grid{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:720px){.slots{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:var(--s4)}.conn{font-size:12px;gap:6px}.slot{padding:12px}.topbar{gap:12px}}
+.slot.open{background:transparent;text-align:left;cursor:pointer}
+.slot.open:hover:not(:disabled){background:var(--surface)}
+.slot.open:disabled,.release:disabled{opacity:.6;cursor:not-allowed}
+.slot.claimed{position:relative}
+.slot.mine .dish{padding-right:32px}
+.release{position:absolute;right:4px;top:4px;width:40px;height:40px;border:0;border-radius:var(--r-md);background:transparent;color:var(--muted);font-size:24px;cursor:pointer}
+.release:hover{background:var(--surface-2)}
+.slot.optimistic{opacity:.7}
+.claim-dialog{width:520px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 32px);padding:32px;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);color:var(--ink);box-shadow:var(--e3);overflow-y:auto}
+.claim-dialog::backdrop{background:rgba(10,20,15,.48)}
+.claim-dialog form{display:flex;flex-direction:column;gap:24px}
+.claim-dialog h2{overflow-wrap:anywhere}
+.claim-dialog .eyebrow{margin:0 0 6px}
+.claim-dialog .actions{display:flex;justify-content:flex-end;gap:12px}
+.claim-dialog legend{margin-bottom:8px}
+@media(max-width:720px){.claim-dialog{margin:auto 0 0;width:100%;max-width:100%;max-height:90dvh;padding:24px;border-radius:16px 16px 0 0}.claim-dialog .actions{flex-direction:column-reverse}.claim-dialog .actions .btn{width:100%}}
