@@ -31,7 +31,7 @@ Only attacks NOT already covered by agent's own test logs.
 2. Brute-force host link — PARTIAL FAIL (2026-12-24 22:51). Wrong host token silently redirects to home/create page, no error, no not-found, no rate limiting or block after 20 refreshes. Good: no information leak. Bad: unlimited guessing, confusing UX for real host with typo. B beat: I guessed wrong 20 times. And? Nothing. It just let me. That is the problem.
 3. Old invite link after rotation — PASS (2026-12-24 22:56). Old invite returns generic 404 'Nothing on this plate' after rotation. Agent revokes correctly.
 4. Locked-board API bypass — PASS (2026-12-24 23:02). Replayed claim fetch in guest console while board locked: server returned 423 Locked. Lock enforced server-side, not just UI.
-5. 3-dish limit API bypass — INCONCLUSIVE, retest in progress (2026-12-24 23:26). First console replay used already-claimed slot ID, 409 proved nothing. UI blocks 4th claim. Server-side test with empty slot pending.
+5. 3-dish limit API bypass — PASS (2026-12-24 23:39). Console claim fetch for empty slot by guest with 3 claims on unlocked board returned code CLAIM_LIMIT. Limit enforced server-side with clear message. Note: first attempt inconclusive (already-claimed slot), retest done properly.
 6. Board expiry / 14-day deletion actually deletes — pending
 
 ## A/B banter beats (real moments)
