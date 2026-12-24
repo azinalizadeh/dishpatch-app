@@ -1,0 +1,53 @@
+import { test, expect } from '@playwright/test';
+
+test('guest invite, accessible chips, errors, saved session and responsive placeholder', async ({page,request,browser})=>{
+  const created=await (await request.post('/api/events',{data:{title:'Dinner with friends',date:new Date(Date.now()+86400000).toISOString(),location:'Mina’s flat',hostName:'Mina',slots:{main:3,side:3,salad:2,dessert:2,drinks:2}}})).json();
+  const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(created.invitePath);
+  await expect(page.getByText('Mina invited you to')).toBeVisible();
+  await expect(page.getByText('1 going')).toBeVisible();
+  await page.getByRole('button',{name:'Join the board'}).click();
+  await expect(page.getByText('Add your name.')).toBeVisible();
+  await page.getByLabel('Your name').fill('mina');
+  await page.getByRole('button',{name:'Join the board'}).click();
+  await expect(page.getByText('Someone called Mina is already here — add an initial?')).toBeVisible();
+  await page.getByLabel('Your name').fill('Priya');
+  const vegan=page.getByRole('button',{name:'Vegan',exact:true});
+  await vegan.focus(); await page.keyboard.press('Space'); await expect(vegan).toHaveAttribute('aria-pressed','true');
+  await page.screenshot({path:'test-results/join-desktop.png',fullPage:true});
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:'test-results/join-mobile.png',fullPage:true});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.screenshot({path:'test-results/join-dark.png',fullPage:true});
+  await page.getByRole('button',{name:'Join the board'}).click();
+  await expect(page).toHaveURL(`/events/${created.event.id}`);
+  await expect(page.getByRole('heading',{name:'You’re on the board'})).toBeVisible();
+  await expect(page.getByText('Your dietary needs: Vegan')).toBeVisible();
+  await page.reload(); await expect(page.getByText('Your dietary needs: Vegan')).toBeVisible();
+  await page.goto(created.invitePath); await expect(page).toHaveURL(`/events/${created.event.id}`);
+  await page.goto(`/events/${created.event.id}/share`); await expect(page.getByRole('heading',{name:'Nothing on this plate'})).toBeVisible();
+  const other=await browser.newContext(); const guest=await other.newPage();
+  await guest.goto(new URL(created.invitePath,page.url()).href);
+  await guest.getByLabel('Your name').fill('priya'); await guest.getByRole('button',{name:'Join the board'}).click();
+  await expect(guest.getByText('Someone called Priya is already here — add an initial?')).toBeVisible();
+  await guest.route('**/api/invites/*/join',route=>route.fulfill({status:409,json:{code:'EVENT_FULL',message:'This board is full — 100 people have already joined.'}}));
+  await guest.getByLabel('Your name').fill('Sam'); await guest.getByRole('button',{name:'Join the board'}).click();
+  await expect(guest.getByRole('alert')).toHaveText('This board is full — 100 people have already joined.');
+  await other.close();
+  await page.goto('/e/wrong'); await expect(page.getByRole('heading',{name:'Nothing on this plate'})).toBeVisible();
+  await page.screenshot({path:'test-results/join-notfound.png',fullPage:true});
+  expect(errors).toEqual([]);
+});
+
+test('invite load retries and invite invalidation during submit',async({page,request})=>{
+  const created=await (await request.post('/api/events',{data:{title:'Retry dinner',date:new Date(Date.now()+86400000).toISOString(),hostName:'Mina',slots:{main:1,side:0,salad:0,dessert:0,drinks:0}}})).json();
+  await page.route('**/api/invites/*',route=>route.abort(),{times:1});
+  await page.goto(created.invitePath); await expect(page.getByRole('button',{name:'Retry'})).toBeVisible();
+  await page.getByRole('button',{name:'Retry'}).click(); await page.getByLabel('Your name').fill('Sam');
+  await page.route('**/api/invites/*/join',route=>route.fulfill({status:404,json:{code:'INVITE_INVALID',message:'Nothing on this plate'}}));
+  await page.getByRole('button',{name:'Join the board'}).click();
+  await expect(page.getByRole('heading',{name:'Nothing on this plate'})).toBeVisible();
+  await expect(page.getByText('Retry dinner')).toHaveCount(0);
+});

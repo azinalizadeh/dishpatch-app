@@ -109,3 +109,10 @@ a.btn{text-decoration:none}
 .example-sticker .avatar{width:24px;height:24px;font-size:11px;font-style:normal}
 .create-grid>*{min-width:0}.row>*{min-width:0}.input{width:100%;min-width:0}
 h1[tabindex="-1"]:focus{outline:none}
+.meta{display:flex;flex-wrap:wrap;gap:8px 16px;color:var(--muted);font-size:14px;margin-top:12px;overflow-wrap:anywhere}
+.join-card .name-help{margin-top:-20px}
+.join-card .slot-field legend{margin-bottom:8px}
+.join-card .slot-field .xs{margin-top:6px}
+.chip:disabled{opacity:.6;cursor:not-allowed}
+.plate{width:160px;height:160px}
+@media(max-width:720px){.join-card{padding:24px}}

@@ -1,6 +1,14 @@
 import { z } from 'zod';
 export const categories = ['main', 'side', 'salad', 'dessert', 'drinks'];
 export const labels = ['Mains', 'Sides', 'Salads', 'Desserts', 'Drinks'];
+export const dietaryNeeds = ['Vegetarian', 'Vegan', 'Gluten-free', 'Dairy-free', 'Nut-free', 'Halal'];
+export function validateJoin(input) {
+  const result = z.object({
+    name: z.string().trim().min(1, 'Add your name.').max(40, 'Use 40 characters or fewer.'),
+    needs: z.array(z.enum(dietaryNeeds)).max(6).default([]).transform(values => [...new Set(values)])
+  }).safeParse(input);
+  return result.success ? { data: result.data } : { errors: Object.fromEntries(result.error.issues.map(i => [i.path[0], i.message])) };
+}
 export function validate(input) {
   const schema = z.object({
     title: z.string().trim().min(1, 'Add an event name.').max(80, 'Use 80 characters or fewer.'),

@@ -4,7 +4,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validate, categories } from '../../packages/shared/validation.js';
+import { validate, validateJoin, categories } from '../../packages/shared/validation.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const token = () => randomBytes(32).toString('base64url');
@@ -17,6 +17,15 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
     CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, eventId TEXT REFERENCES events(id) ON DELETE CASCADE, category TEXT);
     CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, eventId TEXT REFERENCES events(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS attempts (ip TEXT, created INTEGER);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS participants (id TEXT PRIMARY KEY, eventId TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, name TEXT NOT NULL, nameKey TEXT NOT NULL, needs TEXT NOT NULL, role TEXT NOT NULL, UNIQUE(eventId, nameKey));`);
+  if (!db.prepare('PRAGMA table_info(sessions)').all().some(column => column.name === 'participantId')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN participantId TEXT REFERENCES participants(id) ON DELETE CASCADE');
+  }
+  // Backfill Feature 1 boards and their host sessions without replacing saved links.
+  for (const event of db.prepare("SELECT * FROM events WHERE id NOT IN (SELECT eventId FROM participants WHERE role='host')").all()) {
+    db.prepare('INSERT INTO participants VALUES (?, ?, ?, ?, ?, ?)').run(randomUUID(), event.id, event.hostName, event.hostName.toLowerCase(), '[]', 'host');
+  }
+  db.exec("UPDATE sessions SET participantId=(SELECT id FROM participants WHERE eventId=sessions.eventId AND role='host') WHERE participantId IS NULL");
   const cleanup = () => {
     db.prepare('DELETE FROM events WHERE date < ?').run(new Date(Date.now() - 14*86400000).toISOString());
     db.prepare('DELETE FROM attempts WHERE created < ?').run(Date.now()-3600000);
@@ -31,18 +40,46 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
     const missing = () => send(404, { code: 'NOT_FOUND', message: 'Nothing on this plate' });
     const url = new URL(req.url, 'http://localhost');
     const route = url.pathname;
-    const cookie = id => {
+    const cookie = (id, participantId = db.prepare("SELECT id FROM participants WHERE eventId=? AND role='host'").get(id).id) => {
       const value = token();
-      db.prepare('INSERT INTO sessions VALUES (?, ?)').run(hash(value), id);
+      db.prepare('INSERT INTO sessions (hash,eventId,participantId) VALUES (?, ?, ?)').run(hash(value), id, participantId);
       res.setHeader('Set-Cookie', `dishpatch_${id}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000${process.env.COOKIE_SECURE === 'true' ? '; Secure' : ''}`);
     };
     const authorized = id => {
       const value = (req.headers.cookie || '').split('; ').find(c => c.startsWith(`dishpatch_${id}=`))?.split('=')[1];
-      return value && db.prepare('SELECT 1 FROM sessions WHERE hash=? AND eventId=?').get(hash(value), id);
+      return value && db.prepare('SELECT p.* FROM sessions s JOIN participants p ON p.id=s.participantId WHERE s.hash=? AND s.eventId=?').get(hash(value), id);
     };
+    const inviteMatch = route.match(/^\/api\/invites\/([^/]+)(\/join)?$/);
+    const invalidInvite = () => send(404, { code:'INVITE_INVALID', message:'Nothing on this plate' });
+    const preview = value => db.prepare('SELECT id,title,date,location,hostName FROM events WHERE invite=? AND date>=?').get(value, new Date(Date.now()-14*86400000).toISOString());
+    const guestCount = id => db.prepare('SELECT COUNT(*) AS count FROM participants WHERE eventId=?').get(id).count;
     try {
       if (req.method === 'POST') {
         if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) return send(403, { code: 'ORIGIN_REJECTED' });
+        if (inviteMatch && inviteMatch[2]) {
+          if (!preview(inviteMatch[1])) return invalidInvite();
+          let raw = '';
+          for await (const chunk of req) { raw += chunk; if (Buffer.byteLength(raw)>16384) return send(413, { message:'Request too large.' }); }
+          let input;
+          try { input=JSON.parse(raw); } catch { return send(400, { code:'VALIDATION', errors:{name:'Invalid JSON.'} }); }
+          const result=validateJoin(input);
+          if (result.errors) return send(400, { code:'VALIDATION', errors:result.errors });
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            const event=preview(inviteMatch[1]);
+            if (!event) { db.exec('ROLLBACK'); return invalidInvite(); }
+            const existing=authorized(event.id);
+            if (existing) { db.exec('COMMIT'); return send(200, {eventId:event.id}); }
+            const taken=db.prepare('SELECT name FROM participants WHERE eventId=? AND nameKey=?').get(event.id,result.data.name.toLowerCase());
+            if (taken) { db.exec('ROLLBACK'); return send(409, {code:'NAME_TAKEN', errors:{name:`Someone called ${taken.name} is already here — add an initial?`}}); }
+            if (guestCount(event.id)>=100) { db.exec('ROLLBACK'); return send(409, {code:'EVENT_FULL',message:'This board is full — 100 people have already joined.'}); }
+            const id=randomUUID();
+            db.prepare('INSERT INTO participants VALUES (?, ?, ?, ?, ?, ?)').run(id,event.id,result.data.name,result.data.name.toLowerCase(),JSON.stringify(result.data.needs),'guest');
+            cookie(event.id,id);
+            db.exec('COMMIT');
+            return send(201, {eventId:event.id});
+          } catch (err) { db.exec('ROLLBACK'); throw err; }
+        }
         if (route === '/api/events') {
           let raw = '';
           for await (const chunk of req) { raw += chunk; if (Buffer.byteLength(raw) > 16384) return send(413, { message: 'Request too large.' }); }
@@ -62,6 +99,7 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
           db.exec('BEGIN');
           try {
             db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.id, event.title, event.date, event.location, event.hostName, event.invite, hash(hostToken));
+            db.prepare('INSERT INTO participants VALUES (?, ?, ?, ?, ?, ?)').run(randomUUID(),event.id,event.hostName,event.hostName.toLowerCase(),'[]','host');
             const insert = db.prepare('INSERT INTO slots VALUES (?, ?, ?)');
             for (const category of categories) for (let i=0;i<event.slots[category];i++) insert.run(randomUUID(), event.id, category);
             db.prepare('INSERT INTO attempts VALUES (?, ?)').run(ip, Date.now());
@@ -79,15 +117,23 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
         return missing();
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return missing();
+      if (inviteMatch && !inviteMatch[2]) {
+        const event=preview(inviteMatch[1]);
+        if (!event) return invalidInvite();
+        return send(200, {event:{...event,guestCount:guestCount(event.id)},joined:Boolean(authorized(event.id))});
+      }
       const match = route.match(/^\/api\/events\/([\w-]+)$/);
       if (match) {
         const id = match[1];
-        if (!authorized(id)) return missing();
+        const participant=authorized(id);
+        if (!participant) return missing();
         const event = db.prepare('SELECT id,title,date,location,hostName,invite FROM events WHERE id=? AND date>=?').get(id, new Date(Date.now()-14*86400000).toISOString());
         if (!event) return missing();
         event.slots = Object.fromEntries(categories.map(c => [c, 0]));
         for (const row of db.prepare('SELECT category, COUNT(*) AS count FROM slots WHERE eventId=? GROUP BY category').all(id)) event.slots[row.category] = row.count;
-        return send(200, { event, invitePath: `/e/${event.invite}` });
+        const invitePath=participant.role==='host' ? `/e/${event.invite}` : undefined;
+        delete event.invite;
+        return send(200, { event, invitePath, participant:{name:participant.name,needs:JSON.parse(participant.needs),role:participant.role} });
       }
       if (route.startsWith('/api/')) return missing();
       let file;
