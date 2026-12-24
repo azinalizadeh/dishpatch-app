@@ -1,0 +1,58 @@
+import { test, expect } from '@playwright/test';
+
+test('coverage and hints follow joins, claims, releases, previews and reconnects',async({browser})=>{
+  const host=await browser.newContext(),guest=await browser.newContext();
+  const page=await host.newPage(),other=await guest.newPage(),errors=[];
+  page.on('pageerror',e=>errors.push(e.message)); other.on('pageerror',e=>errors.push(e.message));
+  try {
+    const created=await (await host.request.post('/api/events',{data:{title:'Dietary dinner',hostName:'Mina',date:'2035-01-01T18:00:00Z',slots:{main:2,side:2,salad:0,dessert:0,drinks:0}}})).json();
+    const url='/events/'+created.event.id;
+    await page.goto(url+'/coverage');
+    await expect(page.getByText(/No one has listed dietary needs yet/)).toBeVisible();
+    await guest.request.post('/api/invites/'+created.invitePath.split('/').pop()+'/join',{data:{name:'Priya',needs:['Vegan','Dairy-free']}});
+    const vegan=page.locator('[data-need="Vegan"]');
+    await expect(vegan).toContainText('Gap — Nothing yet',{timeout:1000});
+    await other.goto(url);
+    await expect(other.getByText('Live · 2 here')).toBeVisible();
+    await expect(other.locator('.slot.open .hint')).toHaveCount(4);
+    await other.getByRole('button',{name:'Claim open Sides slot 1',exact:true}).click();
+    await other.getByLabel('Dish',{exact:true}).fill('Beans');
+    await other.getByRole('button',{name:'Vegan',exact:true}).click();
+    await expect(other.locator('.coverage-preview')).toContainText('helps fill the vegan gap');
+    await other.getByRole('button',{name:'Claim slot',exact:true}).click();
+    await expect(vegan).toContainText('Thin — No vegan main yet',{timeout:1000});
+    await expect(page.locator('[data-need="Dairy-free"]')).toContainText('1 dish fits');
+    await expect(other.locator('.slot.open .hint')).toHaveCount(2);
+    await other.getByRole('button',{name:'Claim open Mains slot 1',exact:true}).click();
+    await other.getByLabel('Dish',{exact:true}).fill('Lentil stew');
+    await other.getByRole('button',{name:'Vegan',exact:true}).click();
+    await expect(other.locator('.coverage-preview')).toContainText('covers the vegan main gap');
+    await other.getByRole('button',{name:'Claim slot',exact:true}).click();
+    await expect(vegan).toContainText('Covered',{timeout:1000});
+    await expect(vegan.getByRole('img')).toHaveAttribute('aria-label','Vegan: 2 compatible dishes');
+    await expect(other.locator('.slot.open .hint')).toHaveCount(0);
+    await page.screenshot({path:'test-results/coverage-desktop.png'});
+    await host.setOffline(true);
+    await expect(page.getByText('Connection lost. Reconnecting…',{exact:true})).toBeVisible({timeout:4000});
+    await other.getByRole('button',{name:'Release Lentil stew',exact:true}).click();
+    await other.getByRole('button',{name:'Release dish',exact:true}).click();
+    await host.setOffline(false);
+    await expect(vegan).toContainText('No vegan main yet',{timeout:10000});
+    await page.setViewportSize({width:390,height:844});
+    await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
+    await page.screenshot({path:'test-results/coverage-mobile-dark.png'});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.getByRole('link',{name:'← Back to board'}).click();
+    await expect(page.locator('.mobile-cov')).toContainText('No vegan main yet');
+    await expect(page.locator('.compact-coverage')).toBeHidden();
+    await page.screenshot({path:'test-results/coverage-board-mobile-dark.png'});
+    await page.getByRole('link',{name:/See coverage/}).click();
+    await expect(page.getByRole('heading',{name:'Dietary coverage',exact:true})).toBeVisible();
+    await other.getByRole('button',{name:'Release Beans',exact:true}).click();
+    await other.getByRole('button',{name:'Release dish',exact:true}).click();
+    await expect(vegan).toContainText('Gap — Nothing yet',{timeout:1000});
+    await page.reload();
+    await expect(page.getByRole('heading',{name:'Dietary coverage',exact:true})).toBeVisible();
+    expect(errors).toEqual([]);
+  } finally {await host.close();await guest.close();}
+});

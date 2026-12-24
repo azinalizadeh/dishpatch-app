@@ -1,4 +1,4 @@
-# Dishpatch — Features 1–4
+# Dishpatch — Features 1–5
 
 Create a potluck board and get separate guest and private host links. The create and share screens follow the supplied root `mockup.html` and design specification (the referenced `design/` folder was not present).
 
@@ -34,7 +34,13 @@ To try live updates, create a board, save your host link, and choose "Go to the 
 
 Joined guests can click an open slot, enter a dish name (1–60 characters), choose dietary tags, and claim it. Each guest can bring up to three dishes. Their cards have a release button with a confirmation dialog. Both actions update other open boards live, including the category and overall counts. The claim dialog is a centered modal on desktop and a bottom sheet on mobile, with keyboard focus handling, optimistic cards, rollback and retry errors. Claims pause while disconnected.
 
-To try the race, open the same free slot's dialog in two joined browsers, then claim it in one. The other dialog names the guest who just took it. Simultaneous submissions also produce exactly one winner. Only the owner can release a claim, including through the API; hosts have no ownership bypass in this feature. Dietary coverage and host controls are not implemented.
+To try the race, open the same free slot's dialog in two joined browsers, then claim it in one. The other dialog names the guest who just took it. Simultaneous submissions also produce exactly one winner. Only the owner can release a claim, including through the API; hosts have no ownership bypass. Host controls are not implemented.
+
+Dietary coverage compares each listed need with claimed dish tags. Vegan dishes also count as Vegetarian and Dairy-free; guest needs are counted as selected. A need is Gap when no dishes fit, Thin when there is no compatible main or only one compatible dish, and Covered when there is a compatible main plus another compatible dish. Rows sort by Gap, Thin, then Covered, with guest count breaking ties. Coverage does not estimate serving quantities or infer any other dietary suitability.
+
+Desktop boards show a coverage card with a Details link. Mobile boards show a coverage summary with a See coverage link. The full `/events/:eventId/coverage` screen shows guest/dish counts, status text, bars and the rules, with an empty state when nobody lists needs. Both screens update from the existing live stream as guests join and claims change, including reconnect catch-up and optimistic rollback. Open slots suggest the highest-priority unmet need; Thin needs missing a main only suggest main slots. Selecting compatible tags in the claim dialog previews the gap that dish would help fill.
+
+To try coverage, join in another browser with Vegan selected, then claim a Vegan side: coverage changes from Gap to Thin ("No vegan main yet"). Claim a Vegan main to make it Covered, then release it to see Thin return live on the board and coverage screen.
 
 `POST /api/events/:id/slots/:slotId/claim` accepts `{dish,tags}` and `DELETE` on the same route releases the current participant's claim. Both require the board's session cookie. Capacity checks and mutations run in a SQLite transaction; the unique slot key prevents double claims, and existing triggers publish the durable live events in that transaction. Errors include `409 SLOT_TAKEN`, `409 CLAIM_LIMIT`, and `403 NOT_OWNER`.
 

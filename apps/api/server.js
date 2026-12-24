@@ -192,6 +192,7 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
       else if (route === '/board.js') file = path.join(root, 'apps/web/src/board.js');
       else if (route.startsWith('/styles/')) file = path.join(root, 'apps/web/src', route);
       else if (route === '/shared/validation.js') file = path.join(root, 'packages/shared/validation.js');
+      else if (route === '/shared/coverage.js') file = path.join(root, 'packages/shared/coverage.js');
       else if (route.startsWith('/vendor/zod/')) file = path.join(root, 'node_modules/zod', route.slice(12));
       else if (/^\/fonts\/[a-z-]+\/files\/[a-z0-9-]+\.woff2$/.test(route)) file = path.join(root, 'node_modules/@fontsource', route.slice(7));
       else if (!path.extname(route)) file = path.join(root, 'apps/web/index.html');

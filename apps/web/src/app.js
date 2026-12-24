@@ -225,9 +225,9 @@ async function render() {
     try { const data = await api(`/api/host-links/${host[1]}/session`, post({})); history.replaceState({}, '', `/events/${data.eventId}`); return render(); }
     catch (err) { return notice(err.status===404?'Nothing on this plate':'Couldn’t open your host link',err.status===404?"This board doesn't exist, was deleted, or you don't have access.":'Please check your connection and reopen the saved host link.'); }
   }
-  const eventRoute = path.match(/^\/events\/([\w-]+)(\/share)?$/);
+  const eventRoute = path.match(/^\/events\/([\w-]+)(\/share|\/coverage)?$/);
   if (eventRoute) {
-    if (!eventRoute[2]) { disposeBoard=mountBoard(main,eventRoute[1],api,notFound); return; }
+    if (eventRoute[2]!=='/share') { disposeBoard=mountBoard(main,eventRoute[1],api,notFound,eventRoute[2]==='/coverage',navigate); return; }
     try {
       const data = await api(`/api/events/${eventRoute[1]}`);
       if (location.pathname!==path) return;
