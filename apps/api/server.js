@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate, validateJoin, categories } from '../../packages/shared/validation.js';
+import { createLiveBoard } from './live-board.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const token = () => randomBytes(32).toString('base64url');
@@ -26,6 +27,7 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
     db.prepare('INSERT INTO participants VALUES (?, ?, ?, ?, ?, ?)').run(randomUUID(), event.id, event.hostName, event.hostName.toLowerCase(), '[]', 'host');
   }
   db.exec("UPDATE sessions SET participantId=(SELECT id FROM participants WHERE eventId=sessions.eventId AND role='host') WHERE participantId IS NULL");
+  const live = createLiveBoard(db);
   const cleanup = () => {
     db.prepare('DELETE FROM events WHERE date < ?').run(new Date(Date.now() - 14*86400000).toISOString());
     db.prepare('DELETE FROM attempts WHERE created < ?').run(Date.now()-3600000);
@@ -122,22 +124,33 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
         if (!event) return invalidInvite();
         return send(200, {event:{...event,guestCount:guestCount(event.id)},joined:Boolean(authorized(event.id))});
       }
-      const match = route.match(/^\/api\/events\/([\w-]+)$/);
+      const match = route.match(/^\/api\/events\/([\w-]+)(\/stream)?$/);
       if (match) {
         const id = match[1];
-        const participant=authorized(id);
-        if (!participant) return missing();
-        const event = db.prepare('SELECT id,title,date,location,hostName,invite FROM events WHERE id=? AND date>=?').get(id, new Date(Date.now()-14*86400000).toISOString());
-        if (!event) return missing();
+        let participant,event,snapshot;
+        // The snapshot and its cursor describe one database version, even if a
+        // separate process commits while this request is being read.
+        db.exec('BEGIN');
+        try {
+          participant=authorized(id);
+          event=participant && db.prepare('SELECT id,title,date,location,hostName,invite FROM events WHERE id=? AND date>=?').get(id, new Date(Date.now()-14*86400000).toISOString());
+          if (event && !match[2]) snapshot=live.snapshot(id);
+        } finally { db.exec('COMMIT'); }
+        if (!participant || !event) return missing();
+        if (match[2]) {
+          if (req.method === 'HEAD') { res.writeHead(200, {'Content-Type':'text/event-stream'}); return res.end(); }
+          return live.connect(req,res,id,()=>authorized(id),url);
+        }
         event.slots = Object.fromEntries(categories.map(c => [c, 0]));
-        for (const row of db.prepare('SELECT category, COUNT(*) AS count FROM slots WHERE eventId=? GROUP BY category').all(id)) event.slots[row.category] = row.count;
+        for (const slot of snapshot.slots) event.slots[slot.category]++;
         const invitePath=participant.role==='host' ? `/e/${event.invite}` : undefined;
         delete event.invite;
-        return send(200, { event, invitePath, participant:{name:participant.name,needs:JSON.parse(participant.needs),role:participant.role} });
+        return send(200, { event, invitePath, ...snapshot, participant:{id:participant.id,name:participant.name,needs:JSON.parse(participant.needs),role:participant.role} });
       }
       if (route.startsWith('/api/')) return missing();
       let file;
       if (route === '/app.js') file = path.join(root, 'apps/web/src/app.js');
+      else if (route === '/board.js') file = path.join(root, 'apps/web/src/board.js');
       else if (route.startsWith('/styles/')) file = path.join(root, 'apps/web/src', route);
       else if (route === '/shared/validation.js') file = path.join(root, 'packages/shared/validation.js');
       else if (route.startsWith('/vendor/zod/')) file = path.join(root, 'node_modules/zod', route.slice(12));
@@ -154,6 +167,8 @@ export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') 
       send(500, { code: 'INTERNAL', message: 'Something broke on our side. Please try again.', requestId });
     }
   });
+  const close = server.close.bind(server);
+  server.close = callback => { live.close(); return close(callback); };
   server.on('close', () => { clearInterval(timer); db.close(); });
   return server;
 }

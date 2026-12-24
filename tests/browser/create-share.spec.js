@@ -36,7 +36,7 @@ test('create, copy fallback, private link exchange, reload and responsive screen
   await expect(page.getByRole('status')).toHaveText('Host link copied');
   const context=await browser.newContext(); const other=await context.newPage();
   await other.goto(hostLink);
-  await expect(other.getByRole('heading',{name:'Your board is saved'})).toBeVisible();
+  await expect(other.getByRole('heading',{name:'Dinner with friends'})).toBeVisible();
   await expect(other).toHaveURL(/\/events\/[\w-]+$/);
   await other.goto(new URL('/h/'+'x'.repeat(43),hostLink).href);
   await expect(other.getByRole('heading',{name:'Nothing on this plate'})).toBeVisible();

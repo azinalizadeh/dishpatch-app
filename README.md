@@ -1,4 +1,4 @@
-# Dishpatch — Features 1 and 2
+# Dishpatch — Features 1–3
 
 Create a potluck board and get separate guest and private host links. The create and share screens follow the supplied root `mockup.html` and design specification (the referenced `design/` folder was not present).
 
@@ -24,13 +24,21 @@ Open http://localhost:3000. `npm start` runs the same server. No build, database
 - Host-token removal from the address bar, authenticated share-screen reloads without redisplaying the private link, generic not-found behavior.
 - Expired records are cleaned up on startup and hourly, 14 days after the event.
 
-Guest invite links now show the event preview and a name/dietary-needs form matching the mockup. Guests join without an account, and their name and optional needs are saved in SQLite with an HttpOnly session cookie. Returning guests go straight to the board placeholder. Existing Feature 1 databases are migrated automatically, preserving host sessions and saved links.
+Guest invite links show the event preview and a name/dietary-needs form matching the mockup. Guests join without an account, and their name and optional needs are saved in SQLite with an HttpOnly session cookie. Returning guests go straight to the live board. Existing databases are migrated automatically, preserving sessions and saved links.
 
 Names are trimmed and unique per board without regard to case (including the host's name). The 100-person limit includes the host; simultaneous joins cannot exceed it. Duplicate names show an inline error, and full boards show a clear banner. Invalid, wrong, rotated, or expired invites return the same 404 `INVITE_INVALID` response and generic not-found screen. Expiry follows the existing retention period: 14 days after the event.
 
-After joining, the board is an explicitly labeled placeholder with event details and the guest's saved needs. Live updates, claiming, coverage, and host controls remain unimplemented.
+After joining, guests see the same live board hosts open through their private link: event details, category counts, dashed open slots, claimed sticker cards (dish, owner and tags), and a guest list. The layout follows the mockup with three columns of slots on desktop and two on mobile, dark mode, loading/retry states, and throttled screen-reader announcements. The guest list sits below the slots on smaller screens.
 
-To try joining, create a board and open its guest invite link in a different browser or private window. The host's current browser already has a session and goes straight to the board placeholder.
+To try live updates, create a board, save your host link, and choose "Go to the board". Open the guest invite link in a different browser or private window and join. Both boards update their guest list and "Live · N here" connection count automatically. Disconnect one browser, join another guest, and reconnect to see catch-up without refreshing.
+
+Feature 3 is read-only: claiming/releasing, dietary coverage, and host controls are not implemented. New boards therefore have only open slots. Claim rendering and live claim/release updates are exercised by database fixtures in the tests, with no public mutation or test endpoints.
+
+## Live transport
+
+The authenticated snapshot (`GET /api/events/:id`) includes participants, individual slots/claims, the current participant ID, and a per-board sequence cursor. `GET /api/events/:id/stream?since=:seq` uses Server-Sent Events with a 3-second retry. Browser retries use `Last-Event-ID` ahead of the original query cursor. Database triggers record mutations and their sequence in the same transaction; the single-instance broadcaster checks the durable journal every 100 ms. Presence is sent on connection changes and every 4 seconds.
+
+The last 500 events per board are retained, including across server restarts. The client ignores duplicates, applies ordered changes, and reloads its snapshot on a sequence gap or `resync`. Subscription replays changes made between fetching the snapshot and opening the stream. After a 2-second disconnect, the banner says "Connection lost. Reconnecting…" and open slots say "Paused"; existing cards stay visible. A heartbeat watchdog handles silent connection loss. Authentication is checked on connection and while streaming; removed access or expired/deleted boards go to the generic not-found screen. Reverse proxies must allow streaming without response buffering.
 
 ## Structure and checks
 

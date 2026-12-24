@@ -1,10 +1,12 @@
 import { validate, validateJoin, dietaryNeeds, categories, labels } from '/shared/validation.js';
+import { mountBoard } from '/board.js';
 
 const main = document.querySelector('#main');
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
 let creation = null;
 let hostCopied = false;
 let toastTimer;
+let disposeBoard;
 const total = slots => Object.values(slots).reduce((a,b) => a+b, 0);
 const meta = event => `${new Intl.DateTimeFormat(undefined, { dateStyle:'medium', timeStyle:'short' }).format(new Date(event.date))} · ${total(event.slots)} slots`;
 function toast(text, persistent = false) {
@@ -211,6 +213,7 @@ async function joinScreen(invite) {
   });
 }
 async function render() {
+  disposeBoard?.(); disposeBoard=null;
   document.querySelector('#toast').hidden = true;
   const path = location.pathname;
   if (path === '/') return createScreen();
@@ -224,18 +227,11 @@ async function render() {
   }
   const eventRoute = path.match(/^\/events\/([\w-]+)(\/share)?$/);
   if (eventRoute) {
+    if (!eventRoute[2]) { disposeBoard=mountBoard(main,eventRoute[1],api,notFound); return; }
     try {
       const data = await api(`/api/events/${eventRoute[1]}`);
       if (location.pathname!==path) return;
       if (eventRoute[2]) return data.participant.role==='host'?shareScreen(data):notFound();
-      if (data.participant.role==='guest') {
-        notice('You’re on the board', `Welcome, ${data.participant.name}. The live board will be available in a later feature.`);
-        const details=document.createElement('p'); details.className='muted'; details.textContent=`${data.event.title} · ${meta(data.event)}${data.event.location?` · ${data.event.location}`:''}`;
-        main.querySelector('h1').after(details);
-        if (data.participant.needs.length) { const needs=document.createElement('p'); needs.textContent=`Your dietary needs: ${data.participant.needs.join(', ')}`; main.querySelector('.card').append(needs); }
-        return;
-      }
-      return notice('Your board is saved', 'You’re signed in as the host. The board screen will be available in a later feature.', data.event);
     } catch(err) {
       if (err.status!==404) return notice('Couldn’t load your board', 'Check your connection and refresh to try again.');
     }

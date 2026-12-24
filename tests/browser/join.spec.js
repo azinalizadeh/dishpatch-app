@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('guest invite, accessible chips, errors, saved session and responsive placeholder', async ({page,request,browser})=>{
+test('guest invite, accessible chips, errors, saved session and responsive board', async ({page,request,browser})=>{
   const created=await (await request.post('/api/events',{data:{title:'Dinner with friends',date:new Date(Date.now()+86400000).toISOString(),location:'Mina’s flat',hostName:'Mina',slots:{main:3,side:3,salad:2,dessert:2,drinks:2}}})).json();
   const errors=[]; page.on('pageerror',e=>errors.push(e.message));
   await page.setViewportSize({width:1440,height:900});
@@ -23,9 +23,9 @@ test('guest invite, accessible chips, errors, saved session and responsive place
   await page.screenshot({path:'test-results/join-dark.png',fullPage:true});
   await page.getByRole('button',{name:'Join the board'}).click();
   await expect(page).toHaveURL(`/events/${created.event.id}`);
-  await expect(page.getByRole('heading',{name:'You’re on the board'})).toBeVisible();
-  await expect(page.getByText('Your dietary needs: Vegan')).toBeVisible();
-  await page.reload(); await expect(page.getByText('Your dietary needs: Vegan')).toBeVisible();
+  await expect(page.getByRole('heading',{name:'Dinner with friends'})).toBeVisible();
+  await expect(page.locator('.guest-panel').getByText('Vegan', {exact:true})).toBeVisible();
+  await page.reload(); await expect(page.locator('.guest-panel').getByText('Vegan', {exact:true})).toBeVisible();
   await page.goto(created.invitePath); await expect(page).toHaveURL(`/events/${created.event.id}`);
   await page.goto(`/events/${created.event.id}/share`); await expect(page.getByRole('heading',{name:'Nothing on this plate'})).toBeVisible();
   const other=await browser.newContext(); const guest=await other.newPage();
