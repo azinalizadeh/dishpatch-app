@@ -1,0 +1,117 @@
+import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { mkdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { validate, categories } from '../../packages/shared/validation.js';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const token = () => randomBytes(32).toString('base64url');
+const hash = value => createHash('sha256').update(value).digest('hex');
+export function createApp({ database = path.join(root, 'data/dishpatch.sqlite') } = {}) {
+  if (database !== ':memory:') mkdirSync(path.dirname(database), { recursive: true });
+  const db = new DatabaseSync(database);
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, title TEXT, date TEXT, location TEXT, hostName TEXT, invite TEXT UNIQUE, hostHash TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, eventId TEXT REFERENCES events(id) ON DELETE CASCADE, category TEXT);
+    CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, eventId TEXT REFERENCES events(id) ON DELETE CASCADE);
+    CREATE TABLE IF NOT EXISTS attempts (ip TEXT, created INTEGER);`);
+  const cleanup = () => {
+    db.prepare('DELETE FROM events WHERE date < ?').run(new Date(Date.now() - 14*86400000).toISOString());
+    db.prepare('DELETE FROM attempts WHERE created < ?').run(Date.now()-3600000);
+  };
+  cleanup();
+  const timer = setInterval(cleanup, 3600000); timer.unref();
+  const server = http.createServer(async (req, res) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+    const missing = () => send(404, { code: 'NOT_FOUND', message: 'Nothing on this plate' });
+    const url = new URL(req.url, 'http://localhost');
+    const route = url.pathname;
+    const cookie = id => {
+      const value = token();
+      db.prepare('INSERT INTO sessions VALUES (?, ?)').run(hash(value), id);
+      res.setHeader('Set-Cookie', `dishpatch_${id}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000${process.env.COOKIE_SECURE === 'true' ? '; Secure' : ''}`);
+    };
+    const authorized = id => {
+      const value = (req.headers.cookie || '').split('; ').find(c => c.startsWith(`dishpatch_${id}=`))?.split('=')[1];
+      return value && db.prepare('SELECT 1 FROM sessions WHERE hash=? AND eventId=?').get(hash(value), id);
+    };
+    try {
+      if (req.method === 'POST') {
+        if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) return send(403, { code: 'ORIGIN_REJECTED' });
+        if (route === '/api/events') {
+          let raw = '';
+          for await (const chunk of req) { raw += chunk; if (Buffer.byteLength(raw) > 16384) return send(413, { message: 'Request too large.' }); }
+          let input;
+          try { input = JSON.parse(raw); } catch { return send(400, { code: 'VALIDATION', message: 'Invalid JSON.' }); }
+          const result = validate(input);
+          if (result.errors) return send(400, { code: 'VALIDATION', errors: result.errors });
+          const ip = hash(req.socket.remoteAddress || 'local');
+          const recent = db.prepare('SELECT created FROM attempts WHERE ip=? AND created>? ORDER BY created').all(ip, Date.now()-3600000);
+          if (recent.length >= 5) {
+            const seconds = Math.ceil((recent[0].created + 3600000 - Date.now())/1000);
+            res.setHeader('Retry-After', seconds);
+            return send(429, { code: 'RATE_LIMITED', message: `You've made a lot of boards — try again in ${Math.ceil(seconds/60)} minutes.` });
+          }
+          const event = { ...result.data, date: new Date(result.data.date).toISOString(), id: randomUUID(), invite: token() };
+          const hostToken = token();
+          db.exec('BEGIN');
+          try {
+            db.prepare('INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?)').run(event.id, event.title, event.date, event.location, event.hostName, event.invite, hash(hostToken));
+            const insert = db.prepare('INSERT INTO slots VALUES (?, ?, ?)');
+            for (const category of categories) for (let i=0;i<event.slots[category];i++) insert.run(randomUUID(), event.id, category);
+            db.prepare('INSERT INTO attempts VALUES (?, ?)').run(ip, Date.now());
+            cookie(event.id);
+            db.exec('COMMIT');
+          } catch (err) { db.exec('ROLLBACK'); throw err; }
+          return send(201, { event, invitePath: `/e/${event.invite}`, hostPath: `/h/${hostToken}` });
+        }
+        const match = route.match(/^\/api\/host-links\/([\w-]{43})\/session$/);
+        if (match) {
+          const event = db.prepare('SELECT id FROM events WHERE hostHash=? AND date>=?').get(hash(match[1]), new Date(Date.now()-14*86400000).toISOString());
+          if (!event) return missing();
+          cookie(event.id); return send(200, { eventId: event.id });
+        }
+        return missing();
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return missing();
+      const match = route.match(/^\/api\/events\/([\w-]+)$/);
+      if (match) {
+        const id = match[1];
+        if (!authorized(id)) return missing();
+        const event = db.prepare('SELECT id,title,date,location,hostName,invite FROM events WHERE id=? AND date>=?').get(id, new Date(Date.now()-14*86400000).toISOString());
+        if (!event) return missing();
+        event.slots = Object.fromEntries(categories.map(c => [c, 0]));
+        for (const row of db.prepare('SELECT category, COUNT(*) AS count FROM slots WHERE eventId=? GROUP BY category').all(id)) event.slots[row.category] = row.count;
+        return send(200, { event, invitePath: `/e/${event.invite}` });
+      }
+      if (route.startsWith('/api/')) return missing();
+      let file;
+      if (route === '/app.js') file = path.join(root, 'apps/web/src/app.js');
+      else if (route.startsWith('/styles/')) file = path.join(root, 'apps/web/src', route);
+      else if (route === '/shared/validation.js') file = path.join(root, 'packages/shared/validation.js');
+      else if (route.startsWith('/vendor/zod/')) file = path.join(root, 'node_modules/zod', route.slice(12));
+      else if (/^\/fonts\/[a-z-]+\/files\/[a-z0-9-]+\.woff2$/.test(route)) file = path.join(root, 'node_modules/@fontsource', route.slice(7));
+      else if (!path.extname(route)) file = path.join(root, 'apps/web/index.html');
+      else return missing();
+      if (!path.resolve(file).startsWith(root)) return missing();
+      const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2' };
+      try { const content = readFileSync(file); res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' }); res.end(req.method === 'HEAD' ? undefined : content); }
+      catch (err) { if (err.code === 'ENOENT') return missing(); throw err; }
+    } catch (err) {
+      const requestId = randomUUID();
+      console.error(`Request ${requestId}:`, err.message);
+      send(500, { code: 'INTERNAL', message: 'Something broke on our side. Please try again.', requestId });
+    }
+  });
+  server.on('close', () => { clearInterval(timer); db.close(); });
+  return server;
+}
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT || 3000);
+  createApp().listen(port, () => console.log(`Dishpatch is ready at http://localhost:${port}`));
+}
