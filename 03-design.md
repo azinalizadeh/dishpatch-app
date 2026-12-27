@@ -1,6 +1,6 @@
 # 03 · Design system & screen specs — Dishpatch
 
-> Role: UI designer. The clickable source of truth is `design/mockup.html` (open it in a browser; every screen is at `#<id>` and every key state at `#<id>/<state>`, add `?shot=1` to hide the mockup nav). PNGs in `design/screens/` were rendered from it with Playwright 1.56 (Chromium) at 1440×900 (desktop) and 390×844 (mobile). The render sandbox couldn't reach Google Fonts, so the same font files were served locally from Fontsource 5.3.0 during rendering — what you see in the PNGs is the real typography.
+> The clickable prototype is `design/mockup.html`. Open it in a browser; screens use `#<id>` and states use `#<id>/<state>`. Add `?shot=1` to hide navigation. Images in `design/screens/` are rendered from this prototype at desktop and mobile sizes using locally installed fonts.
 
 ## Visual direction
 
@@ -14,7 +14,7 @@ Avoided on purpose: the cream + terracotta + serif look and dark + acid-green lo
 
 ## Design tokens
 
-Tokens are CSS custom properties defined in `apps/web/src/styles/tokens.css` (copy them from the `:root` block of `design/mockup.html`). Tailwind v4 reads them through `@theme` (see 04-architecture.md).
+Tokens are CSS custom properties defined in `apps/web/src/styles/tokens.css` (copy them from the `:root` block of `design/mockup.html`). The application uses these properties directly in its CSS.
 
 ### Colour — light
 
@@ -69,7 +69,7 @@ Category is never conveyed by colour alone: every group has a text heading ("Mai
 
 ### Typography
 
-Self-hosted via Fontsource (no Google Fonts request at runtime; the mockup uses Google Fonts only for convenience).
+Self-hosted via Fontsource (the application and mockup both use locally installed fonts).
 
 | Role | Family | Size / line-height | Weight |
 |---|---|---|---|
